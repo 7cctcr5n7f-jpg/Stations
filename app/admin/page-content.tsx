@@ -14,6 +14,7 @@ import VideoPlayer from "@/components/video-player";
 import VideoAssignmentModal from "@/components/video-assignment-modal";
 import VideoUploadModal from "@/components/video-upload-modal";
 import VideoEditModal from "@/components/video-edit-modal";
+import { ScheduleHistoryCopy } from "@/components/schedule-history-copy";
 // Removed VideoPopup import - using simple HTML popup instead
 import { SimpleBulkUploadModal } from "@/components/simple-bulk-upload-modal";
 import CacheManager from "@/components/cache-manager";
@@ -229,6 +230,7 @@ function TrainerDashboardInner() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [videoChanges, setVideoChanges] = useState<{[key: number]: any}>({});
   const [scheduleChanges, setScheduleChanges] = useState<{[key: number]: any}>({});
+  const [copyDestinationDate, setCopyDestinationDate] = useState<string | null>(null);
   const [liveViewZoom, setLiveViewZoom] = useState<{[key: number]: number}>({});
   const [liveViewVideoZoom, setLiveViewVideoZoom] = useState<{[key: number]: number}>({});
   const [liveViewVerticalPosition, setLiveViewVerticalPosition] = useState<{[key: number]: number}>({});
@@ -310,10 +312,13 @@ function TrainerDashboardInner() {
 
   // Get all schedules for the week to check completion status
   const { data: weekSchedules = [] } = useQuery<any[]>({
-    queryKey: ["/api/schedules", "all"],
+    queryKey: ["/api/schedules", "all", getMondayIso(currentDate)],
     queryFn: async () => {
       try {
-        const response = await fetch(`/api/schedules`);
+        const weekStart = getMondayIso(currentDate);
+        const weekEnd = new Date(`${weekStart}T12:00:00`);
+        weekEnd.setDate(weekEnd.getDate() + 6);
+        const response = await fetch(`/api/schedules?startDate=${weekStart}&endDate=${formatLocalDate(weekEnd)}`);
         if (!response.ok) {
           throw new Error(`Failed to fetch all schedules: ${response.status}`);
         }
@@ -496,53 +501,22 @@ function TrainerDashboardInner() {
 
   const copyScheduleMutation = useMutation({
     mutationFn: async ({ sourceDate, targetDate }: { sourceDate: string; targetDate: string }) => {
-      // Get all schedules from source date
-      const sourceSchedules = weekSchedules.filter((s: any) => s.scheduleDate === sourceDate);
-      
-      if (sourceSchedules.length === 0) {
-        throw new Error(`No schedules found for ${sourceDate}`);
-      }
-
-      // Delete all existing schedules for target date first
-      const existingTargetSchedules = weekSchedules.filter((s: any) => s.scheduleDate === targetDate);
-      const deletePromises = existingTargetSchedules.map((s: any) => 
-        apiRequest("DELETE", `/api/schedules/${s.id}`)
-      );
-      
-      if (deletePromises.length > 0) {
-        await Promise.all(deletePromises);
-      }
-
-      // Create new schedules for target date based on source
-      const createPromises = sourceSchedules.map((sourceSchedule: any) => 
-        apiRequest("POST", "/api/schedules", {
-          roomId: sourceSchedule.roomId,
-          videoId: sourceSchedule.videoId,
-          scheduleDate: targetDate,
-          sets: sourceSchedule.sets,
-          reps: sourceSchedule.reps,
-          restTime: sourceSchedule.restTime,
-          position: sourceSchedule.position,
-          displayTitle: sourceSchedule.displayTitle,
-          displayEquipment: sourceSchedule.displayEquipment,
-          zoomLevel: sourceSchedule.zoomLevel,
-          verticalPosition: sourceSchedule.verticalPosition
-        })
-      );
-
-      return Promise.all(createPromises);
+      const response = await apiRequest("POST", "/api/schedules/copy", {
+        days: [{ sourceDate, targetDate }],
+      });
+      return response.json() as Promise<{ count: number }>;
     },
     onSuccess: (data, { sourceDate, targetDate }) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/schedules", "date", currentDate] });
-      queryClient.invalidateQueries({ queryKey: ["/api/schedules", "all"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/schedules"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/videos"] });
       queryClient.invalidateQueries({ queryKey: ["/api/stats"] });
       
       const sourceDayName = new Date(sourceDate).toLocaleDateString('en-US', { weekday: 'long' });
       const targetDayName = new Date(targetDate).toLocaleDateString('en-US', { weekday: 'long' });
       
       toast({ 
-        title: `Schedule copied successfully`,
-        description: `${sourceDayName}'s schedule copied to ${targetDayName}`
+        title: "Schedule copied successfully",
+        description: `${sourceDayName}'s schedule copied to ${targetDayName}`,
       });
     },
     onError: (error: any) => {
@@ -1935,10 +1909,18 @@ function TrainerDashboardInner() {
           </TabsContent>
 
           {/* Schedule Tab */}
-          <TabsContent value="schedule" className="space-y-4">
+          <TabsContent value="schedule" className="space-y-3">
+            {copyDestinationDate && (
+              <ScheduleHistoryCopy
+                destinationDate={copyDestinationDate}
+                rooms={rooms ?? []}
+                videos={videos ?? []}
+                onClose={() => setCopyDestinationDate(null)}
+              />
+            )}
             {/* ── Week navigator ───────────────────────────────────────────── */}
             {(() => {
-              const currentDateObj = new Date(currentDate);
+              const currentDateObj = new Date(`${currentDate}T12:00:00`);
               const currentDay = currentDateObj.getDay();
               const daysFromMonday = currentDay === 0 ? 6 : currentDay - 1;
               const weekStart = new Date(currentDateObj);
@@ -1961,6 +1943,7 @@ function TrainerDashboardInner() {
               const saturdayStr = formatLocalDate(saturday);
 
               const weekDays = [mondayStr, tuesdayStr, wednesdayStr, thursdayStr, fridayStr, saturdayStr];
+              const scheduleControlClass = "h-8 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-600 shadow-sm transition-colors hover:border-gray-300 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap";
 
               // Category donut data
               const categoryCounts = schedules?.reduce((acc: Record<string, number>, schedule: any) => {
@@ -2034,23 +2017,51 @@ function TrainerDashboardInner() {
 
               return (
                 <>
-                  {/* Compact controls */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <div className="rounded-2xl border border-gray-200 bg-white shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3">
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-400">Weekly schedule</p>
+                        <h2 className="text-base font-semibold tracking-tight text-gray-900">
+                          {weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} - {weekEnd.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                        </h2>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" variant="outline" className="h-8 rounded-lg gap-2 border-gray-200 shadow-sm"
+                          onClick={() => setCopyDestinationDate(currentDate)}
+                          disabled={copyScheduleMutation.isPending || fillScheduleMutation.isPending}>
+                          <Copy className="h-4 w-4" />Copy from previous
+                        </Button>
+                        <Button
+                          onClick={() => fillScheduleMutation.mutate(currentDate)}
+                          disabled={fillScheduleMutation.isPending || copyScheduleMutation.isPending}
+                          size="sm"
+                          className="h-8 rounded-lg bg-gray-900 text-white hover:bg-gray-800 gap-2 shadow-sm"
+                        >
+                          {fillScheduleMutation.isPending ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Wand2 className="h-4 w-4" />
+                          )}
+                          AI Fill Rounds
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-2 p-3">
+                    <div className="flex items-center gap-2 min-w-0">
                       <button
                         onClick={() => {
-                          const d = new Date(currentDate);
+                          const d = new Date(`${currentDate}T12:00:00`);
                           d.setDate(d.getDate() - 7);
                           setCurrentDate(formatLocalDate(d));
                         }}
-                        className="flex items-center justify-center w-8 h-8 rounded-md border border-gray-200 bg-white hover:bg-gray-50 transition-colors text-gray-600 shrink-0"
+                        className={`${scheduleControlClass} flex w-8 items-center justify-center px-0 shrink-0`}
                         aria-label="Previous week"
                       >
                         <ChevronLeft className="h-3.5 w-3.5" />
                       </button>
-                      <div className="flex items-center gap-1 overflow-x-auto min-w-0">
+                      <div className="flex flex-1 items-center gap-1 overflow-x-auto min-w-0 rounded-xl bg-gray-50 p-1" role="group" aria-label="Schedule days">
                         {weekDays.map((dateStr) => {
-                          const d = new Date(dateStr);
+                          const d = new Date(`${dateStr}T12:00:00`);
                           const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
                           const dayNum = d.getDate();
                           const daySchedules = weekSchedules?.filter((s: any) => s.scheduleDate === dateStr) || [];
@@ -2060,32 +2071,35 @@ function TrainerDashboardInner() {
                             <button
                               key={dateStr}
                               onClick={() => setCurrentDate(dateStr)}
-                              className={`h-8 px-2.5 rounded-md border text-xs font-medium whitespace-nowrap transition-colors ${
+                              aria-pressed={isSelected}
+                              className={`relative flex min-w-[64px] flex-1 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
                                 isSelected
-                                  ? "bg-gray-900 border-gray-900 text-white"
-                                  : "bg-white border-gray-200 text-gray-700 hover:bg-gray-50"
+                                  ? "bg-gray-900 border-gray-900 text-white shadow-sm"
+                                  : "bg-transparent border-transparent text-gray-600 hover:bg-white hover:border-gray-200"
                               }`}
                               title={`${dayName} ${dayNum} • ${filled} rounds scheduled`}
                             >
-                              {dayName} {dayNum}
+                              <span className={isSelected ? "text-gray-300" : "text-gray-500"}>{dayName}</span>
+                              <span className="text-sm font-semibold tabular-nums">{dayNum}</span>
+                              <span className={`absolute bottom-0.5 h-0.5 w-4 rounded-full ${filled > 0 ? isSelected ? "bg-blue-300" : "bg-blue-500" : "bg-transparent"}`} aria-hidden="true" />
                             </button>
                           );
                         })}
                       </div>
                       <button
                         onClick={() => {
-                          const d = new Date(currentDate);
+                          const d = new Date(`${currentDate}T12:00:00`);
                           d.setDate(d.getDate() + 7);
                           setCurrentDate(formatLocalDate(d));
                         }}
-                        className="flex items-center justify-center w-8 h-8 rounded-md border border-gray-200 bg-white hover:bg-gray-50 transition-colors text-gray-600 shrink-0"
+                        className={`${scheduleControlClass} flex w-8 items-center justify-center px-0 shrink-0`}
                         aria-label="Next week"
                       >
                         <ChevronRight className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <div className="flex items-center gap-2 rounded-md border border-gray-200 bg-white px-2 py-1">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-medium text-gray-600 whitespace-nowrap">
                           Challenge Of The Week
                         </span>
@@ -2097,7 +2111,7 @@ function TrainerDashboardInner() {
                           }
                           disabled={updateChowMutation.isPending || !rooms?.length}
                         >
-                          <SelectTrigger className="h-7 w-[120px] text-xs">
+                          <SelectTrigger className="h-8 w-[120px] rounded-lg border-gray-200 text-xs shadow-sm" aria-label="Challenge of the week room">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -2110,44 +2124,35 @@ function TrainerDashboardInner() {
                           </SelectContent>
                         </Select>
                       </div>
+                      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Quick day copies">
+                      <span className="text-xs font-medium text-gray-400">Quick copy</span>
                       <button
                         onClick={() => copyScheduleMutation.mutate({ sourceDate: mondayStr, targetDate: thursdayStr })}
-                        disabled={copyScheduleMutation.isPending}
-                        className="text-xs px-2 py-1 rounded-md border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 transition-colors disabled:opacity-50 whitespace-nowrap"
+                        disabled={copyScheduleMutation.isPending || fillScheduleMutation.isPending}
+                        className={scheduleControlClass}
                         title="Copy Monday → Thursday"
                       >Mon→Thu</button>
                       <button
                         onClick={() => copyScheduleMutation.mutate({ sourceDate: tuesdayStr, targetDate: fridayStr })}
-                        disabled={copyScheduleMutation.isPending}
-                        className="text-xs px-2 py-1 rounded-md border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 transition-colors disabled:opacity-50 whitespace-nowrap"
+                        disabled={copyScheduleMutation.isPending || fillScheduleMutation.isPending}
+                        className={scheduleControlClass}
                         title="Copy Tuesday → Friday"
                       >Tue→Fri</button>
                       <button
                         onClick={() => copyScheduleMutation.mutate({ sourceDate: wednesdayStr, targetDate: saturdayStr })}
-                        disabled={copyScheduleMutation.isPending}
-                        className="text-xs px-2 py-1 rounded-md border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 transition-colors disabled:opacity-50 whitespace-nowrap"
+                        disabled={copyScheduleMutation.isPending || fillScheduleMutation.isPending}
+                        className={scheduleControlClass}
                         title="Copy Wednesday → Saturday"
                       >Wed→Sat</button>
-                      <Button
-                        onClick={() => fillScheduleMutation.mutate(currentDate)}
-                        disabled={fillScheduleMutation.isPending}
-                        size="sm"
-                        className="bg-gray-900 text-white hover:bg-gray-800 gap-1.5 h-8"
-                      >
-                        {fillScheduleMutation.isPending ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Wand2 className="h-3.5 w-3.5" />
-                        )}
-                        AI Fill Rounds
-                      </Button>
+                      </div>
+                    </div>
                     </div>
                   </div>
 
                   {/* Attention summary */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div
-                      className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed ${
                         emptyRoundsPassed
                           ? "border-emerald-200 bg-emerald-50/60 text-emerald-700"
                           : "border-red-200 bg-red-50/50 text-red-700"
@@ -2157,7 +2162,7 @@ function TrainerDashboardInner() {
                       <span className="font-medium">{emptyRoundsLabel}</span>
                     </div>
                     <div
-                      className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed ${
                         singleVideoRoundsPassed
                           ? "border-emerald-200 bg-emerald-50/60 text-emerald-700"
                           : "border-amber-200 bg-amber-50/50 text-amber-700"
@@ -2167,7 +2172,7 @@ function TrainerDashboardInner() {
                       <span className="font-medium">{singleVideoLabel}</span>
                     </div>
                     <div
-                      className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed ${
                         recentExercisePassed
                           ? "border-emerald-200 bg-emerald-50/60 text-emerald-700"
                           : "border-orange-200 bg-orange-50/50 text-orange-700"
@@ -2182,11 +2187,11 @@ function TrainerDashboardInner() {
                   <div className="w-full space-y-3">
                     {/* Stacked bar chart */}
                     {donutData.length > 0 && (
-                      <div className="bg-white border border-gray-100 rounded-lg p-2">
-                        <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1">
-                          {new Date(currentDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} — Category Breakdown
+                      <div className="bg-white border border-gray-200 rounded-xl px-3 py-2 shadow-sm">
+                        <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">
+                          {currentDateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} — Category Breakdown
                         </p>
-                        <div className="flex items-center h-4 rounded overflow-hidden bg-gray-100 border border-gray-200 mb-1.5">
+                        <div className="flex items-center h-1.5 rounded-full overflow-hidden bg-gray-100 mb-1.5">
                           {donutData.map((d) => (
                             <div
                               key={d.name}
@@ -2196,7 +2201,7 @@ function TrainerDashboardInner() {
                             />
                           ))}
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-1 text-[10px]">
+                        <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs">
                           {donutData.map((d) => (
                             <div key={d.name} className="flex items-center gap-1">
                               <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: d.color }} />
@@ -2208,7 +2213,7 @@ function TrainerDashboardInner() {
                       </div>
                     )}
 
-                    <div className="space-y-1.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 items-start gap-2">
                       {roomsWithAssignments.map((room) => {
                         const videoCount = room.assignments.length;
                         const status = videoCount === 0 ? "empty" : videoCount === 1 ? "attention" : "complete";
@@ -2222,23 +2227,24 @@ function TrainerDashboardInner() {
                         return (
                           <div
                             key={room.id}
-                            className="rounded-md border border-gray-200 bg-white overflow-hidden"
+                            className="rounded-xl border border-gray-200 bg-white overflow-hidden shadow-sm transition-shadow hover:shadow-md"
                           >
-                            <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-gray-100 text-xs gap-2">
+                            <div className="flex items-center justify-between px-3 py-1 border-b border-gray-100 text-xs gap-2">
                               <div className="flex items-center gap-2 min-w-0">
-                                <span className="text-xs font-semibold text-gray-900">Round {room.number}</span>
-                                <span className={`h-2 w-2 rounded-full ${statusDotClass}`} />
+                                <span className="text-sm font-semibold text-gray-900">Round {room.number}</span>
+                                <span className={`h-2 w-2 rounded-full ${statusDotClass}`} title={status === "empty" ? "Empty round" : status === "attention" ? "Only one video assigned" : "Multiple videos assigned"} />
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="text-[10px] font-medium text-gray-600 tabular-nums">
+                                <span className="text-xs font-medium text-gray-500 tabular-nums">
                                   {videoCount} Video{videoCount === 1 ? "" : "s"}
                                 </span>
                                 <button
                                   onClick={() => handleAssignVideo(null, room.id)}
-                                  className="w-5 h-5 rounded flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+                                  className="h-7 w-7 rounded-lg flex items-center justify-center text-gray-500 hover:text-blue-700 hover:bg-blue-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                                   title="Add video"
+                                  aria-label={`Add video to round ${room.number}`}
                                 >
-                                  <Plus className="h-3 w-3" />
+                                  <Plus className="h-4 w-4" />
                                 </button>
                               </div>
                             </div>
@@ -2266,13 +2272,13 @@ function TrainerDashboardInner() {
                                   }
                                 }}
                                 onClick={() => handleAssignVideo(null, room.id)}
-                                className="w-full py-2 text-xs text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-colors"
+                                className="flex w-full items-center justify-center gap-2 py-3 text-xs text-gray-400 hover:text-blue-700 hover:bg-blue-50/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
                               >
-                                + Assign video or drop here
+                                <Plus className="h-4 w-4" />Assign video or drop here
                               </button>
                             ) : (
                               <div 
-                                className="divide-y divide-gray-100 text-[11px]"
+                                className="divide-y divide-gray-100 text-xs"
                                 onDragOver={(e) => { 
                                   e.preventDefault(); 
                                   e.dataTransfer.dropEffect = 'move';
@@ -2314,7 +2320,7 @@ function TrainerDashboardInner() {
                                   return (
                                     <div
                                       key={assignment.id}
-                                      className={`flex items-center gap-1.5 px-2.5 py-1.5 group ${draggedSchedule?.id === assignment.id ? 'opacity-40' : ''}`}
+                                      className={`grid grid-cols-[16px_28px_minmax(0,1fr)_28px] sm:grid-cols-[14px_24px_minmax(0,1fr)_64px_88px_24px] items-center gap-x-1.5 gap-y-1.5 px-3 py-1.5 group transition-colors hover:bg-gray-50/70 ${draggedSchedule?.id === assignment.id ? 'opacity-40' : ''}`}
                                       draggable
                                       onDragStart={(e) => { 
                                         setDraggedSchedule(assignment); 
@@ -2324,8 +2330,8 @@ function TrainerDashboardInner() {
                                       }}
                                       onDragEnd={() => setDraggedSchedule(null)}
                                     >
-                                      <GripVertical className="h-3 w-3 text-gray-300 cursor-grab shrink-0" />
-                                      <div className="relative shrink-0 w-7 h-7 rounded overflow-hidden bg-gray-100 border border-gray-200">
+                                      <GripVertical className="h-4 w-4 text-gray-300 cursor-grab active:cursor-grabbing shrink-0" />
+                                      <div className="relative shrink-0 w-7 h-7 rounded-md overflow-hidden bg-gray-100 border border-gray-200">
                                         {assignment.video.thumbnailUrl ? (
                                           // Same-origin proxy avoids r2.dev rate limiting under burst.
                                           <img
@@ -2346,18 +2352,45 @@ function TrainerDashboardInner() {
                                           title={intensityStyle.label}
                                         />
                                       </div>
+                                      <div className="min-w-0">
+                                      <span className="block text-xs font-medium text-gray-800 break-words sm:truncate" title={assignment.video.title}>
+                                        {assignment.video.title}
+                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
                                       <span
-                                        className="text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0"
+                                        className="text-[9px] font-semibold px-1.5 rounded-full border inline-block"
                                         style={{ color: categoryColor, borderColor: `${categoryColor}66`, backgroundColor: `${categoryColor}1A` }}
                                         title={`Category: ${primaryCategory}`}
                                       >
                                         {primaryCategory}
                                       </span>
-                                      <span className="text-xs font-medium text-gray-800 truncate flex-1 min-w-0" title={assignment.video.title}>
-                                        {assignment.video.title}
-                                      </span>
+                                      {assignment.video.lastUsed && (
+                                        <span
+                                          className={`text-[10px] whitespace-nowrap px-1 rounded-full ${
+                                            isVeryRecent
+                                              ? "bg-red-50 text-red-600"
+                                              : isRecentWeek
+                                              ? "bg-amber-50 text-amber-700"
+                                              : "text-gray-500"
+                                          }`}
+                                        >
+                                          Last: {lastUsedText}
+                                        </span>
+                                      )}
+                                      </div>
+                                      </div>
+                                      <button
+                                        onClick={() => deleteScheduleMutation.mutate(assignment.id)}
+                                        className="col-start-4 row-start-1 sm:col-start-6 h-7 w-7 rounded-lg flex items-center justify-center text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                                        title="Remove"
+                                        aria-label={`Remove ${assignment.video.title} from round ${room.number}`}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                      <div className="col-span-4 flex flex-wrap items-center gap-2 pl-6 sm:contents">
                                       <Input
                                         type="text"
+                                        aria-label={`Reps for ${assignment.video.title}`}
                                         value={repsVal}
                                         onChange={(e) => setScheduleChanges(prev => ({ ...prev, [assignment.id]: { ...prev[assignment.id], reps: e.target.value } }))}
                                         onBlur={async (e) => {
@@ -2389,21 +2422,8 @@ function TrainerDashboardInner() {
                                             setScheduleChanges(prev => { const n = { ...prev }; delete n[assignment.id]; return n; });
                                           }
                                         }}
-                                        className="w-32 h-7 text-sm px-3 text-center shrink-0 border-gray-200"
+                                        className="w-24 sm:w-16 h-8 rounded-lg bg-gray-50/50 text-xs px-2 text-center border-gray-200 focus-visible:bg-white"
                                       />
-                                      {assignment.video.lastUsed && (
-                                        <span
-                                          className={`text-[10px] shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded ${
-                                            isVeryRecent
-                                              ? "bg-red-50 text-red-600"
-                                              : isRecentWeek
-                                              ? "bg-amber-50 text-amber-700"
-                                              : "text-gray-500"
-                                          }`}
-                                        >
-                                          Last: {lastUsedText}
-                                        </span>
-                                      )}
                                       <SearchableSelect
                                         options={allEquipmentOptions}
                                         value={defaultEquipment}
@@ -2418,16 +2438,10 @@ function TrainerDashboardInner() {
                                           } catch {}
                                         }}
                                         placeholder="Equip."
-                                        className="w-44 h-7 text-sm shrink-0"
+                                        className="w-28 sm:w-[88px] h-8 rounded-lg text-xs px-2 border-gray-200"
                                         allowAll={false}
                                       />
-                                      <button
-                                        onClick={() => deleteScheduleMutation.mutate(assignment.id)}
-                                        className="ml-3 text-gray-400 hover:text-red-600 transition-colors shrink-0"
-                                        title="Remove"
-                                      >
-                                        <Trash2 className="h-3 w-3" />
-                                      </button>
+                                      </div>
                                     </div>
                                   );
                                 })}
