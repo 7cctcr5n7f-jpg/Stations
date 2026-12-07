@@ -4,6 +4,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { sql, mapSchedule } from "@/lib/db"
 import { broadcastScheduleChange } from "@/app/api/schedules/sse/route"
 import { syncChowForScheduleChanges } from "@/lib/chow"
+import { isScheduleDate } from "@/lib/schedule-copy"
 
 export const runtime = "nodejs"
 
@@ -12,9 +13,20 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const date = searchParams.get("date")
     const roomId = searchParams.get("roomId")
+    const startDate = searchParams.get("startDate")
+    const endDate = searchParams.get("endDate")
 
     let rows
-    if (roomId && date) {
+    if (startDate || endDate) {
+      if (!isScheduleDate(startDate) || !isScheduleDate(endDate) || startDate > endDate) {
+        return NextResponse.json({ message: "A valid startDate and endDate are required" }, { status: 400 })
+      }
+      rows = await sql`
+        SELECT * FROM schedules
+        WHERE schedule_date BETWEEN ${startDate} AND ${endDate}
+        ORDER BY schedule_date ASC, room_id ASC, position ASC, id ASC
+      `
+    } else if (roomId && date) {
       rows = await sql`
         SELECT * FROM schedules
         WHERE room_id = ${Number(roomId)} AND schedule_date = ${date}
